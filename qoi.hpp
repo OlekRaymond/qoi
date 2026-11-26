@@ -342,7 +342,7 @@ public:
     /* Decode a QOI image from memory.
         qoi_desc struct is filled with the description from the file header.
     */
-    static constexpr std::tuple<Result_t, Description> decode(std::span<const uint8_t> data, uint8_t channels) {
+    static constexpr std::tuple<Result_t, Description> decode(std::span<const uint8_t> data) {
 
         Description desc{};
         constexpr auto MakeError = [](auto sv) {
@@ -356,7 +356,6 @@ public:
         int run = 0;
 
         if (
-            (channels != 0 && channels != 3 && channels != 4) ||
             data.size() < QOI_HEADER_SIZE + static_cast<int>(sizeof(qoi_padding))
         ) {
             return {MakeError("Input data was not valid, must have positive size"sv), desc};
@@ -384,11 +383,7 @@ public:
             return {MakeError("Header data was not valid, size must be positive"sv), desc};
         }
 
-        if (channels == 0) {
-            channels = desc.channels;
-        }
-
-        const size_t px_len = desc.width * desc.height * channels;
+        const size_t px_len = desc.width * desc.height * desc.channels;
         VectorType pixels{};
         pixels.resize(px_len);
 
@@ -398,7 +393,7 @@ public:
         px.a = 255;
 
         const size_t chunks_len = bytes.size() - sizeof(qoi_padding);
-        for (size_t px_pos = 0; px_pos < px_len; px_pos += channels) {
+        for (size_t px_pos = 0; px_pos < px_len; px_pos += desc.channels) {
             if (run > 0) {
                 run--;
             }
@@ -442,7 +437,7 @@ public:
             pixels[px_pos + 1] = px.g;
             pixels[px_pos + 2] = px.b;
 
-            if (channels == 4) {
+            if (desc.channels == 4) {
                 pixels[px_pos + 3] = px.a;
             }
         }

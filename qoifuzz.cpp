@@ -28,7 +28,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     // --- 1. Fuzz decode: feed raw fuzzer bytes directly ---
     {
-        const auto [decoded, desc] = Q::decode({data, size}, 0);
+        const auto [decoded, desc] = Q::decode({data, size});
         // If decode succeeded, verify output size matches description
         if (!decoded.empty()) {
             const size_t expected = static_cast<size_t>(desc.width) *
@@ -57,7 +57,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
 
         // --- 3. Round-trip: decode the encoded output ---
-        const auto [decoded, desc_out] = Q::decode(encoded, channels);
+        const auto [decoded, desc_out] = Q::decode(encoded);
         if (decoded.empty()) {
             EXIT_IN_ERROR(); // encode succeeded but decode failed
         }
@@ -72,17 +72,5 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
     }
 
-    // --- 4. Fuzz decode with a specific channels hint (3 or 4) ---
-    {
-        const auto ch = provider.ConsumeIntegralInRange<uint8_t>(0, 4);
-        const auto [decoded, desc] = Q::decode({data, size}, ch);
-        if (!decoded.empty()) {
-            const size_t expected = static_cast<size_t>(desc.width) *
-                                    desc.height * desc.channels;
-            if (decoded.size() != expected) {
-                EXIT_IN_ERROR();
-            }
-        }
-    }
     return 0;
 }

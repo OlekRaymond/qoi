@@ -29,22 +29,39 @@ namespace {
     }
     static_assert(!ValidEncode<ErrorHandling::TreatAsMonadic>().empty());
     static_assert(ValidEncode<ErrorHandling::Optional>().has_value());
+#if QOI_HAS_EXPECTED
     static_assert(ValidEncode<ErrorHandling::Expected>().has_value());
-
+#endif
     constexpr int ConstexprTest(const std::vector<uint8_t>& example_data)
     {
-        using Q = qoi::Qoi<qoi::DefaultQoiConfig, qoi::DefaultQoiConfig{qoi::ErrorHandling::Expected}>;
+        constexpr auto eh = qoi::ErrorHandling::Optional;
+        using Q = qoi::Qoi<qoi::DefaultQoiConfig, qoi::DefaultQoiConfig{eh}>;
         constexpr qoi::Description desc{
             .width=2,
             .height=2,
             .channels=3,
             .colorspace=0
         };
+        // Just check for UB
+        {
+            const auto [a, b] = Q::decode(example_data);
+            if (a.has_value())
+            {
+                if (a->size() == 0)
+                {
+                    return 4;
+                }
+                if (b.width * b.height * b.channels != (*a).size())
+                {
+                    return 5;
+                }
+            }
+        }
         auto encoded = Q::encode(example_data, desc);
         if (!encoded.has_value()) {
             return 1;
         }
-        const auto [decoded, desc_out] = Q::decode(*encoded, 3);
+        const auto [decoded, desc_out] = Q::decode(*encoded);
         if (!decoded.has_value())
         {
             return 2;
@@ -58,7 +75,8 @@ namespace {
 
     inline void RuntimeTest(const std::vector<uint8_t>& example_data)
     {
-        using Q = qoi::Qoi<qoi::DefaultQoiConfig, qoi::DefaultQoiConfig{qoi::ErrorHandling::Expected}>;
+        constexpr auto eh = qoi::ErrorHandling::Optional;
+        using Q = qoi::Qoi<qoi::DefaultQoiConfig, qoi::DefaultQoiConfig{eh}>;
         constexpr qoi::Description desc{
             .width=2,
             .height=2,
@@ -67,13 +85,16 @@ namespace {
         };
         auto encoded = Q::encode(example_data, desc);
         if (!encoded.has_value()) {
-            std::cout << "encode did not create valid value: " << encoded.error() << "\n";
+            std::cout << "encode did not create valid value\n";
         }
-        std::cout << "Encoded size: " << (*encoded).size() << "\n";
-        const auto [decoded, desc_out] = Q::decode(*encoded, 3);
+        else {
+            std::cout << "Encoded size: " << (*encoded).size() << "\n";
+        }
+
+        const auto [decoded, desc_out] = Q::decode(*encoded);
         if (!decoded.has_value())
         {
-            std::cout << "Decode was unsuccessful: " << decoded.error() << "\n";
+            std::cout << "Decode was unsuccessful \n";
         }
         if (decoded != example_data)
         {
@@ -89,6 +110,9 @@ int main()
     Both({0,1,2,3,4,5,5,6,7,7,8,8});
     Both({128,128,128,3,4,5,5,6,7,7,8,8});
     Both({128,128,128,255,255,255,5,6,7,7,8,8});
-    Both({0x71,0x6f,0x69,0x66,0x0,0x5,0x0,0x0,0x0,0x0,0x0,0xe1,0x3,0x0,0x0,0xe1,0x3,0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x1,0x2b,0x1,0x0,0x20,0x20,0x26,0xb3,0xb3,0x0,0x1,0x1});
     static_assert(ConstexprTest({0x32,0x32,0x32,0xf0,0x41,0xf0}) == 1);
+    static_assert(ConstexprTest({
+        0x71,0x6f,0x69,0x66,0x00,0x05,0x00,0x00,0x0,
+        0x00,0x00,0xe1,0x03,0x00,0x00,0xe1,0x03,0x0
+    }) == 1);
 }
