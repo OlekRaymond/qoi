@@ -64,8 +64,18 @@
 #   define QOI_IF_HAS_OPTIONAL(...)
 #endif
 
-#if defined(QOI_CUSTOM_TYPE)
-#   define QOI_IF_CUSTOM_TYPE(...) __VA_ARGS__
+#if defined(QOI_CUSTOM_ERROR_TYPE)
+#   define QOI_IF_CUSTOM_ERROR_TYPE(...) __VA_ARGS__
+#else
+#   define QOI_IF_CUSTOM_ERROR_TYPE(...)
+#endif
+
+#if __has_include(<inplace_vector>)
+#   include <inplace_vector>
+namespace qoi::types {
+    template<typename T, size_t S>
+    using inplace_vector = std::inplace_vector<T, S>;
+}
 #else
 #   define QOI_IF_CUSTOM_TYPE(...)
 #endif
@@ -96,7 +106,7 @@ how chunks are en-/decoded. */
         unsigned char colorspace;
         constexpr auto operator<=>(const Description&) const noexcept = default;
     };
-
+namespace details {
     constexpr uint8_t QOI_OP_INDEX = 0x00; /* 00xxxxxx */
     constexpr uint8_t QOI_OP_DIFF  = 0x40; /* 01xxxxxx */
     constexpr uint8_t QOI_OP_LUMA  = 0x80; /* 10xxxxxx */
@@ -161,16 +171,22 @@ how chunks are en-/decoded. */
         const auto val = b0 << 24 | b1 << 16 | b2 << 8 | b3;
         return std::bit_cast<uint32_t>(val);
     }
+}
+
 
 enum struct ErrorHandling {
     QOI_IF_HAS_EXCEPTIONS(Exceptions,)
     QOI_IF_HAS_EXPECTED(Expected,)
     QOI_IF_HAS_OPTIONAL(Optional,)
-    QOI_IF_CUSTOM_TYPE(CustomType,)
+    QOI_IF_CUSTOM_ERROR_TYPE(CustomType,)
     TreatAsMonadic // e.g. returning a 0 length vector
 };
 
-QOI_IF_HAS_EXCEPTIONS(struct QoiException : std::runtime_error {}; )
+QOI_IF_HAS_EXCEPTIONS(struct QoiException : std::runtime_error {
+    explicit QoiException(const std::string_view sv)
+        : std::runtime_error(sv.data())
+    {}
+}; )
 
 struct DefaultQoiConfig {
     using vector_type = std::vector<uint8_t>;
