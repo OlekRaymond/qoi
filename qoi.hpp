@@ -77,7 +77,41 @@ namespace qoi::types {
     using inplace_vector = std::inplace_vector<T, S>;
 }
 #else
-#   define QOI_IF_CUSTOM_TYPE(...)
+#include <cstddef>
+#include <iterator>
+namespace qoi::types {
+    template <typename T, std::size_t N>
+    struct StackAllocator {
+        using value_type = T;
+        using size_type  = std::size_t;
+        using difference_type = std::ptrdiff_t;
+
+        template <typename U>
+        struct rebind { using other = StackAllocator<U, N>; };
+
+        T buf[N]{};
+        std::size_t offset = 0;
+
+        constexpr StackAllocator() noexcept = default;
+        constexpr StackAllocator(const StackAllocator&) noexcept = default;
+
+        template <typename U>
+        explicit constexpr StackAllocator(const StackAllocator<U, N>&) noexcept {}
+
+        [[nodiscard]] constexpr T* allocate(const std::size_t n) [[clang::lifetimebound]] {
+            T* p = std::next(buf, static_cast<std::ptrdiff_t>(offset));
+            offset += n;
+            return p;
+        }
+
+        constexpr static void deallocate(T*, std::size_t) noexcept {}
+
+        [[nodiscard]] constexpr bool operator==(const StackAllocator<T,N>& o) noexcept
+        { return this == &o; }
+    };
+    template<typename T, size_t S>
+    using inplace_vector = std::vector<T, StackAllocator<T, S>>;
+}
 #endif
 
 namespace qoi
@@ -171,6 +205,20 @@ namespace details {
         const auto val = b0 << 24 | b1 << 16 | b2 << 8 | b3;
         return std::bit_cast<uint32_t>(val);
     }
+template<typename T>
+concept HasDescription = requires(T& t)
+{
+    { t.description } -> std::convertible_to<Description>;
+    { t.description.width } -> std::convertible_to<size_t>;
+    { t.description.height } -> std::convertible_to<size_t>;
+    { t.description.channels } -> std::convertible_to<size_t>;
+};
+template<Description desc_t>
+constexpr void AssertValidDescription() {
+    static_assert(desc_t.width > 0, "width must be greater than 0");
+    static_assert(desc_t.height > 0, "height must be greater than 0");
+    static_assert(desc_t.channels > 0, "channels must be greater than 0");
+}
 }
 
 
@@ -190,58 +238,98 @@ QOI_IF_HAS_EXCEPTIONS(struct QoiException : std::runtime_error {
 
 struct DefaultQoiConfig {
     using vector_type = std::vector<uint8_t>;
-    ErrorHandling error_handling;
+    ErrorHandling error_handling = ErrorHandling::Exceptions;
 };
+template<typename T>
+concept QoiConfig = requires(T t) {
+    // always requires error handling method
+    static_cast<ErrorHandling>(t.error_handling);
+    // Requires a container OR a fixed size
+    { requires {typename T::vector_type; } || requires { t.description; } };
+};
+static_assert(QoiConfig<DefaultQoiConfig>);
 
-template<typename Config, Config config_t = DefaultQoiConfig{}>
+template<QoiConfig auto config_t = DefaultQoiConfig{}>
 class Qoi {
-    template<typename Type, bool error_t = false>
+    template<bool error_t = false>
     static constexpr auto MakeResultType(auto... args) {
         constexpr auto errorHandling_t = config_t.error_handling;
         if constexpr (errorHandling_t == ErrorHandling::TreatAsMonadic) {
-            if constexpr (error_t) { return Type{}; } else return Type{args...};
+            if constexpr (error_t) { return vector_type{}; } else return vector_type{args...};
         }
         QOI_IF_HAS_EXCEPTIONS(if constexpr (errorHandling_t == ErrorHandling::Exceptions) {
-            if constexpr (error_t) { throw QoiException(args...); } else
-            return Type(args...);
+            if constexpr (error_t) { throw QoiException(args...); return vector_type{}; } else
+            return vector_type(args...);
         })
         QOI_IF_HAS_OPTIONAL(if constexpr (errorHandling_t == ErrorHandling::Optional) {
             if constexpr (error_t) { return std::nullopt; } else
-            return std::optional<Type>(args...);
+            return std::optional<vector_type>(args...);
         })
         QOI_IF_HAS_EXPECTED(if constexpr (errorHandling_t == ErrorHandling::Expected) {
-            using E = std::expected<Type, std::string_view>;
+            using E = std::expected<vector_type, std::string_view>;
             if constexpr (error_t) { return E(std::unexpect_t{}, std::string_view{args...}); } else
             return E(args...);
         })
-        QOI_IF_CUSTOM_TYPE(if constexpr (errorHandling_t == ErrorHandling::CustomType) {
-            if constexpr (error_t) { return QOI_CUSTOM_TYPE::Error(args..); } else
-            return QOI_CUSTOM_TYPE(args...);
+        QOI_IF_CUSTOM_ERROR_TYPE(if constexpr (errorHandling_t == ErrorHandling::CustomType) {
+            if constexpr (error_t) { return QOI_CUSTOM_ERR_TYPE::Error(args..); } else
+            return QOI_CUSTOM_ERR_TYPE(args...);
         })
     }
-    // using vector_type = typename ;
-    using Result_t = decltype(MakeResultType<typename Config::vector_type, false>());
+    using config_type = decltype(config_t);
+    static constexpr bool has_vector_type = requires(config_type t) { !std::is_pointer_v<typename config_type::vector_type>; };
+    static constexpr bool has_known_description = requires()
+    {
+        config_t.description.width;
+        config_t.description.height;
+        config_t.description.channels;
+    };
+    static_assert(has_vector_type || has_known_description,
+        "User must supply a vector type for qoi to use or a fixed size so it can use an array");
+    static constexpr auto GetVectorType()
+    {
+        if constexpr (has_vector_type) { return typename config_type::vector_type{}; }
+        else if constexpr (has_known_description)
+        {
+            details::AssertValidDescription<config_t.description>();
+            constexpr auto d = config_t.description;
+            constexpr size_t vec_size = d.width * d.height * d.channels;
+            return qoi::types::inplace_vector<uint8_t,vec_size>{};
+        }
+    }
+    using vector_type = decltype(GetVectorType());
+    using Result_t = decltype(MakeResultType<false>());
 public:
+    /* Encode raw RGB or RGBA pixels into a QOI image in memory.
+       - Error handling is dependent on class template parameter
+       - Type is returned as an array
+    */
+    constexpr static Result_t encode(const std::span<const uint8_t> data) requires(has_known_description)
+    {
+        return encode(data, config_t.description);
+    }
+
     /* Encode raw RGB or RGBA pixels into a QOI image in memory.
        - Error handling is dependent on class template parameter
        - If custom allocation is required user can provide any vector type
     */
     constexpr static Result_t encode(const std::span<const uint8_t> data, const Description& desc) {
         constexpr auto MakeError = [](auto sv) {
-            return MakeResultType<typename Config::vector_type, true>(sv);
+            return MakeResultType<true>(sv);
         };
-
+        using namespace details;
         std::array<qoi_rgba_t, 64> index{};
         qoi_rgba_t px_prev{};
 
+        if (data.size() <= 3) {
+            return MakeError("Invalid amount of data, must be >1 pixel with 3|4 channels");
+        }
         if (
-            data.size() <= 3 ||
             desc.width == 0 || desc.height == 0 ||
             desc.channels < 3 || desc.channels > 4 ||
             desc.colorspace > 1 ||
             desc.height >= QOI_PIXELS_MAX / desc.width
         ) {
-            return MakeError("Invalid input, qoi has 3|4 channels and a reasonable amount of pixels");
+            return MakeError("Invalid input dimensions, must be >1 pixel with 3|4 channels");
         }
 
         const auto expected_size = desc.width * desc.height * desc.channels;
@@ -249,19 +337,20 @@ public:
         {
             return MakeError("Invalid input, buffer did not contain enough pixels");
         }
-
+        constexpr auto qoi_header_size = has_known_description ? 0 : QOI_HEADER_SIZE + sizeof(qoi_padding);
         const size_t max_size = desc.width * desc.height * (desc.channels + 1) +
-                    QOI_HEADER_SIZE + sizeof(qoi_padding);
+                    qoi_header_size;
 
         size_t p = 0;
-        typename Config::vector_type result {};
+        vector_type result {};
         result.resize(max_size);
-
-        qoi_write_32(result, p, QOI_MAGIC);
-        qoi_write_32(result, p, desc.width);
-        qoi_write_32(result, p, desc.height);
-        result[p++] = desc.channels;
-        result[p++] = desc.colorspace;
+        if constexpr (!has_known_description) {
+            qoi_write_32(result, p, QOI_MAGIC);
+            qoi_write_32(result, p, desc.width);
+            qoi_write_32(result, p, desc.height);
+            result[p++] = desc.channels;
+            result[p++] = desc.colorspace;
+        }
 
         const auto& pixels = data;
 
@@ -347,43 +436,71 @@ public:
             }
             px_prev = px;
         }
-
-        for (const unsigned char i: qoi_padding) {
-            result[p++] = i;
+        // Avoid writing useless data
+        if (!has_known_description) {
+            for (const unsigned char i: qoi_padding) {
+                result[p++] = i;
+            }
+        }
+        if constexpr (requires {result.resize(p); } ) {
+            result.resize(p);
         }
 
         return result;
     }
 
     /* Decode a QOI image from memory.
-        qoi_desc struct is filled with the description from the file header.
+        Description is not returned as it is known at compile time
     */
-    static constexpr std::tuple<Result_t, Description> decode(std::span<const uint8_t> data) {
+    static constexpr Result_t decode(const std::span<const uint8_t> data) requires(has_known_description)
+    {
+        return std::get<0>(decode_internal(data));
+    }
 
+    /* Decode a QOI image from memory.
+        Description is returned with the description from the file header.
+    */
+    static constexpr std::tuple<Result_t, Description> decode(const std::span<const uint8_t> data)
+        requires(!has_known_description)
+    {
+        return decode_internal(data);
+    }
+private:
+    static constexpr std::tuple<Result_t, Description> decode_internal(const std::span<const uint8_t> data) {
         Description desc{};
+        if constexpr(has_known_description) {
+            desc = config_t.description;
+        }
         constexpr auto MakeError = [](auto sv) {
-            return MakeResultType<typename Config::vector_type, true>(sv);
+            return MakeResultType<true>(sv);
         };
-        using VectorType = typename Config::vector_type;
+        using namespace details;
         using namespace std::string_view_literals;
         std::array<qoi_rgba_t, 64> index{};
         qoi_rgba_t px{};
         size_t p = 0;
         int run = 0;
-
+        constexpr auto qoi_header_size = has_known_description ? 0
+            : QOI_HEADER_SIZE + sizeof(qoi_padding);
         if (
-            data.size() < QOI_HEADER_SIZE + static_cast<int>(sizeof(qoi_padding))
+            data.size() < qoi_header_size
         ) {
             return {MakeError("Input data was not valid, must have positive size"sv), desc};
         }
 
         const auto& bytes = data;
 
-        const uint32_t header_magic = qoi_read_32(bytes, p);
-        desc.width = qoi_read_32(bytes, p);
-        desc.height = qoi_read_32(bytes, p);
-        desc.channels = bytes[p++];
-        desc.colorspace = bytes[p++];
+        uint32_t header_magic_holder{};
+        if constexpr (has_known_description) {
+            header_magic_holder = QOI_MAGIC;
+        } else {
+            header_magic_holder = qoi_read_32(bytes, p);
+            desc.width = qoi_read_32(bytes, p);
+            desc.height = qoi_read_32(bytes, p);
+            desc.channels = bytes[p++];
+            desc.colorspace = bytes[p++];
+        }
+        const auto& header_magic = header_magic_holder;
 
         if (desc.width == 0 || desc.height == 0)
         {
@@ -400,7 +517,7 @@ public:
         }
 
         const size_t px_len = desc.width * desc.height * desc.channels;
-        VectorType pixels{};
+        vector_type pixels{};
         pixels.resize(px_len);
 
         px.r = 0;
@@ -408,7 +525,7 @@ public:
         px.b = 0;
         px.a = 255;
 
-        const size_t chunks_len = bytes.size() - sizeof(qoi_padding);
+        const size_t chunks_len = has_known_description ? bytes.size() : bytes.size() - sizeof(qoi_padding);
         for (size_t px_pos = 0; px_pos < px_len; px_pos += desc.channels) {
             if (run > 0) {
                 run--;
